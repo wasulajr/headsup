@@ -60,6 +60,8 @@ eval "$(printf '%s' "$input" | jq -r '
     "COST="  + (.cost.total_cost_usd // 0 | tostring),
     "SESSION=" + (.session_id // "default" | @sh),
     "DIR="   + (.workspace.current_dir // "." | @sh),
+    "SESSION_PCT=" + ((.rate_limits.five_hour.used_percentage // null) | if type == "number" then floor|tostring else "" end | @sh),
+    "WEEK_PCT=" + ((.rate_limits.seven_day.used_percentage // null) | if type == "number" then floor|tostring else "" end | @sh),
     "PCT=\($pct)",
     "TOKENS=\($tok)",
     "CTX_SIZE=\(.context_window.context_window_size // 200000)"
@@ -75,24 +77,23 @@ fi
 
 ACCOUNT=$(jq -r '.oauthAccount.emailAddress // empty' "$CLAUDE_STATE_FILE" 2>/dev/null)
 [ -z "$ACCOUNT" ] && ACCOUNT="$(whoami)"
-IS_MAX=$(jq -r '.oauthAccount.organizationType // empty' "$CLAUDE_STATE_FILE" 2>/dev/null)
+SESSION_USED="" SESSION_LIMIT_FMT="" SESSION_COST=""
+WEEK_USED="" WEEK_LIMIT_FMT="" WEEK_COST="" COST_LABEL=""
+# Use Claude's supplied limit percentages in compact mode. No transcript scan or pricing worker.
+if [ ! -e "$HOME/.claude/.compact-agent-footer" ]; then
+    IS_MAX=$(jq -r '.oauthAccount.organizationType // empty' "$CLAUDE_STATE_FILE" 2>/dev/null)
 
-# Tilde prefix = estimated at API rates (Max subscription); no tilde = actual charge (API key)
-if [ "$IS_MAX" = "claude_max" ]; then
-    COST_LABEL="~\$$(printf '%.2f' "$COST") est"
-else
-    COST_LABEL="\$$(printf '%.2f' "$COST")"
-fi
-
-# ── Session and week usage windows ───────────────────────────────────────────
-# headsup-usage-windows.py aggregates output tokens from JSONL files and
-# caches results for 60s so this stays fast on every status line update.
-USAGE_WINDOWS_SCRIPT="$HOME/.claude/hooks/headsup-usage-windows.py"
-SESSION_PCT="" SESSION_USED="" SESSION_LIMIT_FMT="" SESSION_COST=""
-WEEK_PCT=""    WEEK_USED=""    WEEK_LIMIT_FMT=""    WEEK_COST=""
-SESSION_RESET=""
-if [ -f "$USAGE_WINDOWS_SCRIPT" ]; then
-    eval "$(python3 "$USAGE_WINDOWS_SCRIPT" 2>/dev/null)" 2>/dev/null || true
+    # Tilde prefix = estimated at API rates (Max subscription); no tilde = actual charge (API key)
+    if [ "$IS_MAX" = "claude_max" ]; then
+        COST_LABEL="~\$$(printf '%.2f' "$COST") est"
+    else
+        COST_LABEL="\$$(printf '%.2f' "$COST")"
+    fi
+    SESSION_PCT="" WEEK_PCT=""
+    USAGE_WINDOWS_SCRIPT="$HOME/.claude/hooks/headsup-usage-windows.py"
+    if [ -f "$USAGE_WINDOWS_SCRIPT" ]; then
+        eval "$(python3 "$USAGE_WINDOWS_SCRIPT" 2>/dev/null)" 2>/dev/null || true
+    fi
 fi
 
 capture_sfl_model() {
@@ -288,13 +289,18 @@ if [ "$PCT" -ge "$WARN_AT" ]; then
 else
     LINE+="  Ctx: ${DIM}${PCT}%${RESET}"
 fi
-if [ -n "$SESSION_PCT" ]; then
-    LINE+="  Session: ${DIM}${SESSION_USED}/${SESSION_LIMIT_FMT} ~${SESSION_PCT}%${RESET}  ${DIM}API cost ~\$${SESSION_COST}${RESET}"
+if [ -n "$COST_LABEL" ]; then
+    if [ -n "$SESSION_PCT" ]; then
+        LINE+="  Session: ${DIM}${SESSION_USED}/${SESSION_LIMIT_FMT} ~${SESSION_PCT}%${RESET}  ${DIM}API cost ~\$${SESSION_COST}${RESET}"
+    fi
+    if [ -n "$WEEK_PCT" ]; then
+        LINE+="  Week: ${DIM}${WEEK_USED}/${WEEK_LIMIT_FMT} ~${WEEK_PCT}%${RESET}  ${DIM}API cost ~\$${WEEK_COST}${RESET}"
+    fi
+    LINE+="  Cost: ${DIM}${COST_LABEL}${RESET}"
+else
+    [ -n "$SESSION_PCT" ] && LINE+="  Session: ${DIM}${SESSION_PCT}%${RESET}"
+    [ -n "$WEEK_PCT" ] && LINE+="  Week: ${DIM}${WEEK_PCT}%${RESET}"
 fi
-if [ -n "$WEEK_PCT" ]; then
-    LINE+="  Week: ${DIM}${WEEK_USED}/${WEEK_LIMIT_FMT} ~${WEEK_PCT}%${RESET}  ${DIM}API cost ~\$${WEEK_COST}${RESET}"
-fi
-LINE+="  Cost: ${DIM}${COST_LABEL}${RESET}"
 [ -n "$BRANCH" ] && LINE+="  ${DIM}⎇ ${BRANCH}${RESET}"
 post_ai_power_term_statusline
 printf '%s' "$LINE"
