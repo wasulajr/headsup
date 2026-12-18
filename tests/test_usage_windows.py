@@ -734,7 +734,8 @@ class Revision3(Rev3Support):
     that review showed had no test at all."""
     # -- finding 1: the watchdog must reach run_refresh ---------------------------------------
     def test_the_watchdog_is_not_swallowed_by_the_scan_handlers(self):
-        self.write("a.jsonl", self.lines(3))
+        now = datetime.now(timezone.utc)        # run_refresh scans against the real clock, not NOW
+        self.write("a.jsonl", [assistant(now, out=10)], when=now)
         self.mod.MAX_RUN_SEC = 1
         real = self.mod.parse_usage_line
         def hang(line):
